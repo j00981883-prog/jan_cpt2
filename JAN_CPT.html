@@ -59,10 +59,13 @@ window.addEventListener("error", function (e) {
   onerror="this.onerror=null;this.src='https://unpkg.com/react-dom@18/umd/react-dom.production.min.js'"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="./grant-reminders.js?v=grant-recovery-20261103"></script>
-<script src="./presentation-tour.js?v=20261103"></script>
+<script src="./presentation-tour.js?v=20261202"></script>
 <link rel="stylesheet" href="./risk-register.css?v=20261116-ai-2" />
 <script src="./risk-register-core.js?v=20261116-ai-2"></script>
 <script src="./risk-register-ui.js?v=20261116-ai-2"></script>
+<link rel="stylesheet" href="./reporting-log.css?v=20261202" />
+<script src="./reporting-log-core.js?v=20261202"></script>
+<script src="./reporting-log-ui.js?v=20261202"></script>
 <script>
 const {
   useState,
@@ -244,8 +247,8 @@ const TUTORIAL_STEPS = (meta, cal) => [{
   body: `This application tracks ${meta.title} through its ${cal.days}-day construction window: ${cal.nWeeks} weeks, ${fmtMoney(meta.totalBudget)} total, governed by two charter hard stops — budget variance above +${(meta.budgetVarianceLimit * 100).toFixed(0)}%, and schedule slippage above ${meta.timeVarianceLimitPerWeek} days per week. Either condition halts work until resolved; this tool identifies the moment one occurs.`
 }, {
   icon: "2",
-  title: "Weekly Log",
-  body: `Each week, record actual expenditure and any calendar days lost. All derived figures calculate automatically: cumulative spend against the ${fmtMoney2(cal.weeklyProjection)} weekly projection, variance percentage, and schedule position. Any pre-filled rows are sample data for demonstration.`,
+  title: "Progress Log",
+  body: "Choose Weekly or Monthly reporting, then select a period and enter its spending, days lost, and notes. Save the entry to update the dashboard. Monthly entries are one amount for the month; inactive weekly entries remain saved and are not counted.",
   tab: "log"
 }, {
   icon: "3",
@@ -285,7 +288,7 @@ const TUTORIAL_STEPS = (meta, cal) => [{
 }, {
   icon: "10",
   title: "Validation",
-  body: `To confirm the control logic: enter a value well above the weekly projection — for example ${fmtMoney(Math.round(cal.weeklyProjection * 1.45 / 1000) * 1000)} — for the next open week in the Weekly Log and the hard stop will engage; remove it and the notice clears. This guide can be reopened at any time from the header.`
+  body: "Review the recorded spending and delays in Progress Log. Only saved entries in the selected reporting frequency feed the dashboard. Calendar progress advances with the project dates; logged counts increase when you save a period. Reopen this guide from the header."
 }];
 const PROJECT_DOCS = ["Executed Application for Federal Assistance (Pre-Application)", "Executed Application for Federal Assistance (New Application)", "Executed Grant", "Executed Construction Contract", "Board Memo", "Change Orders", "Engineer's Estimate", "Independent Fee Estimate", "Pay Applications", "FAA Correspondence", "MDOT Correspondence", "Final Acceptance Letter"];
 const DEFAULT_RETAINAGE = 0.05;
@@ -780,10 +783,11 @@ function SCurve({
     PR = 14,
     PT = 14,
     PB = 30;
-  const maxY = meta.totalBudget * 1.12;
-  const x = i => PL + i / cal.nWeeks * (W - PL - PR);
+  const maxY = Math.max(1,Number(meta.totalBudget)||0,...rows.map(r=>Number(r.cumActual)||0)) * 1.12;
+  const x = i => PL + i / Math.max(1,rows.length) * (W - PL - PR);
   const y = v => PT + (1 - v / maxY) * (H - PT - PB);
-  const planPts = [[x(0), y(0)], ...cal.weeks.map((w, i) => [x(i + 1), y(cal.weeklyProjection * (i + 1))])];
+  let plan=0;
+  const planPts = [[x(0), y(0)], ...rows.map((row, i) => {plan+=row.plan;return [x(i+1),y(plan)];})];
   const actRows = rows.filter(r => r.hasActual);
   const actPts = [[x(0), y(0)], ...actRows.map(r => [x(r.n), y(r.cumActual)])];
   const path = pts => pts.map((p, i) => (i ? "L" : "M") + p[0].toFixed(1) + " " + p[1].toFixed(1)).join(" ");
@@ -843,13 +847,13 @@ function SCurve({
       opacity: go ? 1 : 0,
       transition: `opacity .4s ease ${400 + i * 120}ms`
     }
-  }, /*#__PURE__*/React.createElement("title", null, `Week ${r.n}: ${fmtMoney(r.cumActual)} cumulative`))), cal.weeks.map((w, i) => /*#__PURE__*/React.createElement("text", {
+  }, /*#__PURE__*/React.createElement("title", null, `${r.label}: ${fmtMoney(r.cumActual)} cumulative`))), rows.filter((r,i)=>i % Math.max(1,Math.ceil(rows.length/10))===0 || i===rows.length-1).map(w => /*#__PURE__*/React.createElement("text", {
     key: w.n,
-    x: x(i + 1),
+    x: x(w.n),
     y: H - 9,
     textAnchor: "middle",
     className: "sc-axis"
-  }, "W", w.n)), last && /*#__PURE__*/React.createElement("text", {
+  }, meta.reportingLog?.frequency==="monthly" ? w.key : "W"+w.n)), last && /*#__PURE__*/React.createElement("text", {
     x: x(last.n),
     y: y(last.cumActual) - 12,
     textAnchor: "middle",
@@ -933,6 +937,27 @@ async function persistProjectRiskRegister(projectId,riskRegister,expectedRegiste
 }
 // PROJECT_RISK_PERSISTENCE_END
 
+// PROJECT_REPORTING_PERSISTENCE_START
+async function persistProjectReportingLog(projectId,change,snapshot){
+  const controller=new AbortController();
+  const timeout=setTimeout(()=>controller.abort(),15000);
+  try{
+    const {data,error}=await sb.rpc("save_project_reporting_log",{
+      p_project_id:projectId,p_operation:change.operation,p_frequency:change.frequency,
+      p_period_key:change.periodKey || null,p_entry:change.entry ? {spend:change.entry.spend,daysLost:change.entry.daysLost,note:change.entry.note || ""} : null,
+      p_expected_log:snapshot.meta.reportingLog || null,
+      p_expected_entry:change.frequency==="weekly" ? snapshot.actuals[change.periodKey] || null : null
+    }).abortSignal(controller.signal);
+    if(error)throw error;
+    if(!data?.meta || (change.operation==="entry" && change.frequency==="weekly" && !data.entry))throw new Error("The save was not confirmed. Your draft is preserved; try again.");
+    return data;
+  }catch(error){
+    if(controller.signal.aborted)throw new Error("Saving timed out. Your draft is preserved; retry to check whether it was saved.");
+    throw new Error(error?.message || "The progress log could not be saved.");
+  }finally{clearTimeout(timeout);}
+}
+// PROJECT_REPORTING_PERSISTENCE_END
+
 async function requestProjectRiskReview(projectId,{force=false,signal}={}){
   const {data,error}=await requestWithTimeout(sb.functions.invoke("assistant",{
     body:{mode:"risk-register",question:"Identify and update the risks supported by this project's saved records and available files.",targetProject:{id:projectId},force:force===true},signal
@@ -958,6 +983,7 @@ function Tracker({
 }) {
   const [tab, setTab] = useState("dashboard");
   const [riskDraftDirty, setRiskDraftDirty] = useState(false);
+  const [reportDraftDirty, setReportDraftDirty] = useState(false);
   const riskSavePending = React.useRef(false);
   const riskAIRequest = React.useRef(null);
   const riskPermission = React.useRef(isEditor);
@@ -994,7 +1020,7 @@ function Tracker({
   /* the calendar engine: real dates + fiscal year, derived from start + duration */
   const cal = useMemo(() => {
     const start = parseISO(sched.startISO || "2026-08-17");
-    const days = Math.max(7, Number(sched.days) || 70);
+    const days = Math.max(1, Number(sched.days) || 70);
     const nWeeks = Math.ceil(days / 7);
     const end = addDays(start, days - 1);
     const fyStart = Number(sched.fyStartMonth) || 10;
@@ -1072,7 +1098,7 @@ function Tracker({
     if(leavingProject)return;
     cancelRiskReview();
     if(riskSavePending.current)return;
-    if(riskDraftDirty && !window.confirm("Leave without saving your risk changes?"))return;
+    if((riskDraftDirty || reportDraftDirty) && !window.confirm("Leave without saving your draft changes?"))return;
     setLeavingProject(true);
     try{if(isEditor)await saveQueue.current.flush();onBack();}
     catch(error){setLeavingProject(false);}
@@ -1082,10 +1108,37 @@ function Tracker({
     if(nextTab===tab)return;
     cancelRiskReview();
     if(riskSavePending.current)return;
-    if(riskDraftDirty && !window.confirm("Leave without saving your risk changes?"))return;
+    if((riskDraftDirty || reportDraftDirty) && !window.confirm("Leave without saving your draft changes?"))return;
     setRiskDraftDirty(false);
+    setReportDraftDirty(false);
     setTab(nextTab);
   }
+  async function saveReportingLog(change){
+    if(!isEditor)throw new Error("Editor access is required to save the log.");
+    if(riskSavePending.current)throw new Error("Please wait for the current project save to finish.");
+    riskSavePending.current=true;
+    try{
+      await saveQueue.current.flush();
+      const snapshot=latestProjectSnapshot.current;
+      const saved=await persistProjectReportingLog(projectId,change,snapshot);
+      if(change.operation==="entry" && change.frequency==="weekly")window.JMAA_CLOUD.acceptWeeklyEntry?.(projectId,change.periodKey,saved.entry);
+      const nextActuals=change.operation==="entry" && change.frequency==="weekly"
+        ? {...snapshot.actuals,[change.periodKey]:saved.entry} : snapshot.actuals;
+      const confirmed={...snapshot,meta:saved.meta,actuals:nextActuals};
+      confirmedRiskSnapshot.current=confirmed;
+      latestProjectSnapshot.current=confirmed;
+      setMeta(saved.meta);
+      setActuals(nextActuals);
+      setSaveState("✓ Progress log saved");
+      return true;
+    }finally{riskSavePending.current=false;}
+  }
+  useEffect(()=>{
+    if(!reportDraftDirty)return;
+    const warn=event=>{event.preventDefault();event.returnValue="";};
+    window.addEventListener("beforeunload",warn);
+    return()=>window.removeEventListener("beforeunload",warn);
+  },[reportDraftDirty]);
   async function saveRiskRegister(riskRegister){
     if(!isEditor)throw new Error("Editor access is required to save risks.");
     if(riskSavePending.current)throw new Error("A risk save is already in progress.");
@@ -1363,6 +1416,7 @@ function Tracker({
   const applyUpdate = () => {
     if(riskSavePending.current){say("Wait for the risk register save to finish.");return;}
     const o = updateOps;
+    if(meta.reportingLog?.frequency==="monthly" && o.weeks.length){say("This project uses monthly reporting. Enter spending in Progress Log → Monthly.");return;}
     if (updateItems.length === 0) {
       say("Nothing to apply");
       return;
@@ -1479,9 +1533,9 @@ function Tracker({
       return /[",\r\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t;
     };
     const lines = [];
-    lines.push("WEEKLY LOG");
-    lines.push(["Week", "Start", "End", "FiscalYear", "Projected", "ActualSpend", "WeekVariance", "Cumulative", "CumulativeVariance", "DaysLost", "Notes"].join(","));
-    rows.forEach(r => lines.push([r.n, fmtDate(r.start), fmtDate(r.end), r.fyA === r.fyB ? r.fyA : r.fyA + "-" + r.fyB, cal.weeklyProjection.toFixed(2), r.hasActual ? r.spend : "", r.hasActual ? (r.weekVariance * 100).toFixed(2) + "%" : "", r.hasActual ? r.cumActual.toFixed(2) : "", r.hasActual ? (r.cumVariance * 100).toFixed(2) + "%" : "", r.daysLost || 0, esc(r.note)].join(",")));
+    lines.push(current.frequency==="monthly" ? "MONTHLY LOG" : "WEEKLY LOG");
+    lines.push(["Period", "Start", "End", "FiscalYear", "Projected", "ActualSpend", "PeriodVariance", "Cumulative", "CumulativeVariance", "DaysLost", "Notes"].join(","));
+    rows.forEach(r => lines.push([r.label, r.startISO, r.endISO, r.fyA === r.fyB ? r.fyA : r.fyA + "-" + r.fyB, r.plan.toFixed(2), r.hasActual ? r.spend : "", r.hasActual && r.weekVariance!=null ? (r.weekVariance * 100).toFixed(2) + "%" : "", r.hasActual ? r.cumActual : "", r.hasActual && r.cumVariance!=null ? (r.cumVariance * 100).toFixed(2) + "%" : "", r.daysLostKnown ? r.daysLost : "", r.note].map(esc).join(",")));
     lines.push("");
     lines.push("PAY APPLICATIONS");
     lines.push(["No", "PeriodEnd", "WorkCompleted", "RetainagePct", "Retainage", "NetPayable", "Submitted", "Certified", "Paid", "ReimbRequested", "ReimbReceived", "ReimbAmount", "LagDays"].join(","));
@@ -1512,6 +1566,10 @@ function Tracker({
           ...DEFAULT_PROJECT,
           ...(d.meta || {})
         };
+        if(JSON.stringify(window.JANReportingLog.normalize(nm.reportingLog))!==JSON.stringify(window.JANReportingLog.normalize(meta.reportingLog))){
+          say("Import paused — this file has different monthly log data or reporting settings. Use Progress Log to update those entries first; nothing was imported.");
+          return;
+        }
         setMeta(nm);
         if (d.sched && d.sched.startISO && Number(d.sched.days) > 0) setSched(d.sched);else {
           const g = new Date(nm.startDate);
@@ -1540,76 +1598,21 @@ function Tracker({
     r.readAsText(file);
   };
 
-  /* ---------- the control engine ---------- */
-  const rows = useMemo(() => {
-    let cumActual = 0,
-      cumDaysLost = 0,
-      loggedCount = 0;
-    return cal.weeks.map(w => {
-      const a = actuals[w.n] || {};
-      const hasActual = a.spend != null && a.spend !== "";
-      const spend = Number(a.spend) || 0;
-      const daysLost = Number(a.daysLost) || 0;
-      if (hasActual) {
-        cumActual += spend;
-        cumDaysLost += daysLost;
-        loggedCount += 1;
-      }
-      // Plan to date is based on the weeks actually logged. Using the week
-      // number would treat a skipped week as budget saved.
-      const cumPlan = cal.weeklyProjection * loggedCount;
-      const weekVariance = cal.weeklyProjection ? (spend - cal.weeklyProjection) / cal.weeklyProjection : 0;
-      const cumVariance = cumPlan ? (cumActual - cumPlan) / cumPlan : 0;
-      const daysPerWeek = loggedCount ? cumDaysLost / loggedCount : 0;
-      return {
-        ...w,
-        hasActual,
-        spend,
-        daysLost,
-        note: a.note || "",
-        cumActual,
-        cumPlan,
-        cumDaysLost,
-        weekVariance,
-        cumVariance,
-        daysPerWeek,
-        weekBreach: hasActual && weekVariance > meta.budgetVarianceLimit,
-        cumBreach: hasActual && cumVariance > meta.budgetVarianceLimit
-      };
-    });
-  }, [actuals, cal, meta]);
+  /* ---------- weekly / monthly reporting engine ---------- */
+  const reporting = useMemo(() => window.JANReportingLog.build({sched,meta,actuals}),[sched,meta,actuals]);
+  const rows = useMemo(() => reporting.rows.map(row => {
+    const start=row.startISO ? parseISO(row.startISO) : cal.start;
+    const end=row.endISO ? parseISO(row.endISO) : cal.end;
+    return {...row,start,end,fyA:fyTag(start,cal.fyStart),fyB:fyTag(end,cal.fyStart),
+      plan:Number(meta.totalBudget)*row.days/cal.days};
+  }),[reporting,cal,meta.totalBudget]);
   const current = useMemo(() => {
-    const done = rows.filter(r => r.hasActual);
-    const last = done[done.length - 1];
-    const weeksComplete = done.length;
-    const cumActual = last ? last.cumActual : 0;
-    const cumPlan = last ? last.cumPlan : 0;
-    const cumVariance = last ? last.cumVariance : 0;
-    const cumDaysLost = last ? last.cumDaysLost : 0;
-    const daysPerWeek = last ? last.daysPerWeek : 0;
-    const budgetBreach = cumVariance > meta.budgetVarianceLimit;
-    const scheduleBreach = daysPerWeek > meta.timeVarianceLimitPerWeek;
-    const forecastAtCompletion = weeksComplete ? cumActual / weeksComplete * cal.nWeeks : meta.totalBudget;
-    const projEnd = addDays(cal.end, cumDaysLost);
-    return {
-      weeksComplete,
-      cumActual,
-      cumPlan,
-      cumVariance,
-      cumDaysLost,
-      daysPerWeek,
-      budgetBreach,
-      scheduleBreach,
-      forecastAtCompletion,
-      remaining: meta.totalBudget - cumActual,
-      pctComplete: weeksComplete / cal.nWeeks * 100,
-      varianceDollars: cumActual - cumPlan,
-      projectedOverrun: forecastAtCompletion - meta.totalBudget,
-      projEnd,
-      projEndFyTag: fyTag(projEnd, cal.fyStart),
-      slipsIntoNewFy: fyOf(projEnd, cal.fyStart) > fyOf(cal.end, cal.fyStart)
-    };
-  }, [rows, cal, meta]);
+    const projEnd=addDays(cal.end,reporting.current.cumDaysLost || 0);
+    return {...reporting.current,frequency:reporting.frequency,calendar:reporting.calendar,
+      daysLostIncomplete:reporting.rows.some(row=>row.hasActual && !row.daysLostKnown),
+      projEnd,projEndFyTag:fyTag(projEnd,cal.fyStart),
+      slipsIntoNewFy:fyOf(projEnd,cal.fyStart)>fyOf(cal.end,cal.fyStart)};
+  },[reporting,cal]);
 
   /* pay application engine — certification, retainage, reimbursement lag */
   const pay = useMemo(() => {
@@ -1687,7 +1690,7 @@ function Tracker({
     const msTotal = secs.reduce((s, x) => s + expandItems(x.items).length, 0);
     const msDone = secs.reduce((s, x) => s + expandItems(x.items).filter(m => x.done?.[m]).length, 0);
     const budget = current.budgetBreach ? ["red", "Over budget " + fmtPct(current.cumVariance)] : current.cumVariance > meta.budgetVarianceLimit * 0.6 ? ["amber", "Trending " + fmtPct(current.cumVariance)] : ["green", "On budget"];
-    const schedule = current.scheduleBreach ? ["red", current.daysPerWeek.toFixed(1) + " days/wk slippage"] : current.cumDaysLost > 0 ? ["amber", current.cumDaysLost + " days lost"] : ["green", "On schedule"];
+    const schedule = current.scheduleBreach ? ["red", current.daysPerWeek.toFixed(1) + " days/wk slippage"] : current.daysLostIncomplete ? ["amber", "Delay information incomplete"] : current.cumDaysLost > 0 ? ["amber", current.cumDaysLost + " days lost"] : ["green", "On schedule"];
     // Compliance must read the per-grant section checklists shown in the UI.
     // Older code looked only at grant.milestones, so checking the newer list
     // changed the progress count but left this light permanently red.
@@ -1738,12 +1741,12 @@ function Tracker({
     const t = [];
     if (current.budgetBreach) t.push(`HARD STOP — Cumulative budget variance ${fmtPct(current.cumVariance)} exceeds the +${(meta.budgetVarianceLimit * 100).toFixed(0)}% charter limit`);
     if (current.scheduleBreach) t.push(`HARD STOP — Schedule slippage ${current.daysPerWeek.toFixed(1)} days/week exceeds the ${meta.timeVarianceLimitPerWeek}-day limit`);
-    rows.filter(r => r.weekBreach).forEach(r => t.push(`Advisory — Week ${r.n} expenditure ran ${fmtPct(r.weekVariance)} against the weekly projection`));
+    rows.filter(r => r.weekBreach).forEach(r => t.push(`Advisory — ${r.label} expenditure ran ${fmtPct(r.weekVariance)} against the period projection`));
     if (current.cumDaysLost > 0) t.push(`Schedule — ${current.cumDaysLost} calendar day${current.cumDaysLost > 1 ? "s" : ""} lost to date`);
     if (current.projectedOverrun > 0) t.push(`Forecast — Estimate at completion ${fmtMoney(current.forecastAtCompletion)}, ${fmtMoney(current.projectedOverrun)} over budget`);
     if (cal.crosses) t.push(`Fiscal year — Project spans ${cal.fyStartTag}–${cal.fyEndTag}; year rolls ${fmtDate(cal.boundary)}`);
     t.push(execSum.grantCount === 0 ? "Grant — No grants configured" : `Grant — ${execSum.msDone} of ${execSum.msTotal} grant administration milestones complete`);
-    t.push(`${meta.primeContractor} · ${meta.engineerOfRecord} · Week ${current.weeksComplete || 0} of ${cal.nWeeks}`);
+    t.push(`${meta.primeContractor} · ${meta.engineerOfRecord} · ${current.calendar.label} · ${current.loggedCount}/${current.periodCount} ${current.frequency==="monthly" ? "months" : "weeks"} logged`);
     return t;
   }, [current, rows, cal, execSum, meta]);
   return /*#__PURE__*/React.createElement("div", {
@@ -1827,7 +1830,7 @@ function Tracker({
     className: "save-chip", role:"status"
   }, isEditor ? saveState : "View only", isEditor && saveState.startsWith("Save failed") && React.createElement("button",{className:"btn btn-tutorial btn-xs",onClick:retrySave},"Retry save")))), /*#__PURE__*/React.createElement("nav", {
     className: "tabs"
-  }, [["dashboard", "Dashboard"], ["risks", "Risk Register"], ["log", "Weekly Log"], ["pay", "Pay Applications"], ["grant", "Grant & Compliance"], ["contracts", "Contracts & Funding"], ["docs", "Documents"], ["memo", "Board Memo"]].map(([k, l]) => /*#__PURE__*/React.createElement("button", {
+  }, [["dashboard", "Dashboard"], ["risks", "Risk Register"], ["log", "Progress Log"], ["pay", "Pay Applications"], ["grant", "Grant & Compliance"], ["contracts", "Contracts & Funding"], ["docs", "Documents"], ["memo", "Board Memo"]].map(([k, l]) => /*#__PURE__*/React.createElement("button", {
     key: k,
     className: tab === k ? "tab on" : "tab",
     onClick: () => navigateProjectTab(k)
@@ -1861,12 +1864,8 @@ function Tracker({
     projectId: projectId,
     grant: grant,
     onNavigate: nextTab => { navigateProjectTab(nextTab); window.scrollTo({top:0,behavior:"auto"}); }
-  }), tab === "risks" && React.createElement("div",{className:"pad"},React.createElement(ProjectRiskRegister,{value:meta.riskRegister,isEditor,onSave:saveRiskRegister,projectTitle:meta.title,saveStatus:saveState,onDirtyChange:setRiskDraftDirty,onGenerate:generateProjectRisks,onCancelGenerate:cancelRiskReview,generationStatus:riskAIStatus})), tab === "log" && /*#__PURE__*/React.createElement(WeeklyLog, {
-    rows: rows,
-    setWeek: setWeek,
-    current: current,
-    cal: cal,
-    meta: meta
+  }), tab === "risks" && React.createElement("div",{className:"pad"},React.createElement(ProjectRiskRegister,{value:meta.riskRegister,isEditor,onSave:saveRiskRegister,projectTitle:meta.title,saveStatus:saveState,onDirtyChange:setRiskDraftDirty,onGenerate:generateProjectRisks,onCancelGenerate:cancelRiskReview,generationStatus:riskAIStatus})), tab === "log" && /*#__PURE__*/React.createElement(window.JANReportingLogUI.ReportingLog, {
+    sched,meta,actuals,isEditor,onSave:saveReportingLog,saveStatus:saveState,onDirtyChange:setReportDraftDirty
   }), tab === "pay" && /*#__PURE__*/React.createElement(PayApps, {
     pay: pay,
     payApps: payApps,
@@ -2241,30 +2240,33 @@ function buildProjectRiskExplanation({execSum = {}, grant = {}, meta = {}, curre
     if(label==='Budget') {
       const variance = number(current.cumVariance), limit = number(meta.budgetVarianceLimit);
       if(kind==='red') {
-        item.reason = 'Recorded spending has crossed the configured variance limit against the plan for logged weeks.';
+        item.reason = 'Recorded spending has crossed the configured variance limit against the plan for logged reporting periods.';
         if(variance!==null && limit!==null)item.reason += ' Variance is ' + pct(variance) + '; the limit is ' + pct(limit) + '.';
         item.action = 'Review weekly spending, confirm the budget and limits, and document the correction or recovery plan.';
       } else if(kind==='amber') {
-        item.reason = 'Spending is approaching the configured variance limit against the plan for logged weeks.';
+        item.reason = 'Spending is approaching the configured variance limit against the plan for logged reporting periods.';
         if(variance!==null && limit!==null)item.reason += ' Variance is ' + pct(variance) + '; amber starts above ' + pct(limit*0.6) + ' and the limit is ' + pct(limit) + '.';
         item.action = 'Check the latest spending entries and upcoming costs before the limit is crossed.';
       } else {
-        item.reason = number(current.weeksComplete)===0 ? 'No weekly spending entries are recorded. The green indicator does not verify actual costs.' : 'Recorded spending variance has not triggered a warning against the plan for logged weeks.';
-        item.action = 'Confirm that weekly spending entries and the approved budget are current.';
+        item.reason = number(current.weeksComplete)===0 ? 'No spending entries are recorded. The green indicator does not verify actual costs.' : 'Recorded spending variance has not triggered a warning against the plan for logged reporting periods.';
+        item.action = 'Confirm that spending entries and the approved budget are current.';
       }
     } else if(label==='Schedule') {
       const average = number(current.daysPerWeek), limit = number(meta.timeVarianceLimitPerWeek);
       if(kind==='red') {
         item.reason = 'Recorded delay per logged week exceeds the configured weekly limit.';
         if(average!==null && limit!==null)item.reason += ' The average is ' + average.toFixed(1) + ' days; the limit is ' + limit + ' days.';
-        item.reason += ' This average uses weeks with recorded spending.';
+        item.reason += ' This average uses the calendar days covered by reported spending periods, expressed per week.';
         item.action = 'Check the delay entries and agree on the recovery steps and revised completion date.';
+      } else if(current.daysLostIncomplete) {
+        item.reason = 'One or more reported periods have no days-lost value. Total delay has not been verified.';
+        item.action = 'Open Progress Log and enter the days lost, or 0 to confirm no delay, for each reported period.';
       } else if(kind==='amber') {
         item.reason = count(current.cumDaysLost) + ' calendar days of delay are recorded without crossing the weekly delay limit.';
         item.action = 'Confirm the causes of delay and record the next steps to recover the schedule.';
       } else {
-        item.reason = number(current.weeksComplete)===0 ? 'No weekly spending entries are recorded, so the green indicator does not verify schedule progress.' : 'Recorded delay has not triggered a schedule warning.';
-        item.action = 'Keep weekly delay entries and the project schedule current.';
+        item.reason = number(current.weeksComplete)===0 ? 'No spending entries are recorded, so the green indicator does not verify schedule progress.' : 'Recorded delay has not triggered a schedule warning.';
+        item.action = 'Keep period delay entries and the project schedule current.';
       }
     } else if(label==='Grant Compliance') {
       const done = number(execSum.msDone), total = number(execSum.msTotal);
@@ -2418,12 +2420,12 @@ function Dashboard({
   }, /*#__PURE__*/React.createElement("div", {
     className: "kpi-n"
   }, /*#__PURE__*/React.createElement(CountUp, {
-    value: current.weeksComplete
+    value: current.loggedCount
   }), /*#__PURE__*/React.createElement("span", {
     className: "of"
-  }, " / ", cal.nWeeks)), /*#__PURE__*/React.createElement("div", {
+  }, " / ", current.periodCount)), /*#__PURE__*/React.createElement("div", {
     className: "kpi-l"
-  }, "Weeks logged")), /*#__PURE__*/React.createElement("div", {
+  }, current.frequency==="monthly" ? "Months logged" : "Weeks logged"), React.createElement("div",{className:"dim",style:{fontSize:12,marginTop:6}},current.calendar.label)), /*#__PURE__*/React.createElement("div", {
     className: "kpi rise",
     style: {
       animationDelay: "60ms"
@@ -2472,7 +2474,7 @@ function Dashboard({
     style: {
       color: current.scheduleBreach ? "#C62828" : undefined
     }
-  }, /*#__PURE__*/React.createElement(CountUp, {
+  }, current.daysLostIncomplete ? "Incomplete" : /*#__PURE__*/React.createElement(CountUp, {
     value: current.cumDaysLost
   })), /*#__PURE__*/React.createElement("div", {
     className: "kpi-l"
@@ -2483,7 +2485,7 @@ function Dashboard({
     }
   }, /*#__PURE__*/React.createElement("div", {
     className: "kpi-n kpi-money"
-  }, /*#__PURE__*/React.createElement(CountUp, {
+  }, current.forecastAtCompletion==null ? "Not reported" : /*#__PURE__*/React.createElement(CountUp, {
     value: current.forecastAtCompletion,
     compact: true
   })), /*#__PURE__*/React.createElement("div", {
@@ -2605,7 +2607,7 @@ function Dashboard({
     className: "key-item"
   }, /*#__PURE__*/React.createElement("span", {
     className: "key-dash"
-  }), "Straight-line projection (", fmtMoney2(cal.weeklyProjection), "/week)"), /*#__PURE__*/React.createElement("span", {
+  }), "Straight-line plan by calendar day · ", current.frequency, " reporting"), /*#__PURE__*/React.createElement("span", {
     className: "key-item"
   }, /*#__PURE__*/React.createElement("span", {
     className: "key-dash key-dash-navy"
@@ -2619,7 +2621,7 @@ function Dashboard({
   }, /*#__PURE__*/React.createElement("div", {
     className: "prog-fill",
     style: {
-      width: `${current.pctComplete}%`
+      width: `${current.pctComplete || 0}%`
     }
   }), current.cumDaysLost > 0 && /*#__PURE__*/React.createElement("div", {
     className: "prog-lost",
@@ -2628,107 +2630,11 @@ function Dashboard({
     }
   })), /*#__PURE__*/React.createElement("div", {
     className: "prog-meta"
-  }, /*#__PURE__*/React.createElement("span", null, /*#__PURE__*/React.createElement("b", null, Math.round(current.pctComplete), "%"), " of the schedule elapsed"), /*#__PURE__*/React.createElement("span", {
+  }, /*#__PURE__*/React.createElement("span", null, /*#__PURE__*/React.createElement("b", null, current.pctComplete==null ? "Unknown" : Math.round(current.pctComplete)+"%"), " of the schedule elapsed"), /*#__PURE__*/React.createElement("span", {
     className: "dim"
   }, "Baseline completion ", /*#__PURE__*/React.createElement("b", null, fmtDate(cal.end)), current.cumDaysLost > 0 && /*#__PURE__*/React.createElement(React.Fragment, null, " · projected ", /*#__PURE__*/React.createElement("b", {
     className: "bad"
   }, fmtDate(current.projEnd)), " (+", current.cumDaysLost, " days)")))));
-}
-
-/* ================= Weekly Log ================= */
-function WeeklyLog({
-  rows,
-  setWeek,
-  current,
-  cal,
-  meta
-}) {
-  return /*#__PURE__*/React.createElement("div", {
-    className: "pad"
-  }, /*#__PURE__*/React.createElement("p", {
-    className: "sub2"
-  }, "Enter actual spend and days lost for each week. Weekly projection is ", /*#__PURE__*/React.createElement("b", null, fmtMoney2(cal.weeklyProjection)), ". Week dates come straight off the calendar from the ", fmtDate(cal.start), " start; the FY column shows which fiscal year each week bills to", cal.crosses ? " — the highlighted week is where the year rolls" : "", "."), /*#__PURE__*/React.createElement("div", {
-    className: "panel rise"
-  }, /*#__PURE__*/React.createElement("div", {
-    className: "tbl-wrap"
-  }, /*#__PURE__*/React.createElement("table", {
-    className: "log"
-  }, /*#__PURE__*/React.createElement("thead", null, /*#__PURE__*/React.createElement("tr", null, /*#__PURE__*/React.createElement("th", null, "Wk"), /*#__PURE__*/React.createElement("th", null, "Dates"), /*#__PURE__*/React.createElement("th", null, "FY"), /*#__PURE__*/React.createElement("th", {
-    className: "r"
-  }, "Projected"), /*#__PURE__*/React.createElement("th", {
-    className: "r"
-  }, "Actual spend"), /*#__PURE__*/React.createElement("th", {
-    className: "r"
-  }, "Week var"), /*#__PURE__*/React.createElement("th", {
-    className: "r"
-  }, "Cumulative"), /*#__PURE__*/React.createElement("th", {
-    className: "r"
-  }, "Cum var"), /*#__PURE__*/React.createElement("th", {
-    className: "r"
-  }, "Days lost"), /*#__PURE__*/React.createElement("th", null, "Notes"))), /*#__PURE__*/React.createElement("tbody", null, rows.map(r => /*#__PURE__*/React.createElement("tr", {
-    key: r.n,
-    className: r.hasActual ? r.cumBreach ? "row-breach" : "" : "row-future"
-  }, /*#__PURE__*/React.createElement("td", {
-    className: "wk"
-  }, r.n), /*#__PURE__*/React.createElement("td", {
-    className: "dim nowrap"
-  }, r.label), /*#__PURE__*/React.createElement("td", {
-    className: "nowrap"
-  }, r.fyA === r.fyB ? /*#__PURE__*/React.createElement("span", {
-    className: "fy-chip"
-  }, r.fyA) : /*#__PURE__*/React.createElement("span", {
-    className: "fy-chip fy-chip-cross"
-  }, r.fyA, " → ", r.fyB)), /*#__PURE__*/React.createElement("td", {
-    className: "r num dim"
-  }, fmtMoney(cal.weeklyProjection)), /*#__PURE__*/React.createElement("td", {
-    className: "r"
-  }, /*#__PURE__*/React.createElement("input", {
-    type: "number",
-    className: "cell-in",
-    value: r.hasActual ? r.spend : "",
-    placeholder: "—",
-    onChange: e => setWeek(r.n, {
-      spend: e.target.value
-    })
-  })), /*#__PURE__*/React.createElement("td", {
-    className: "r num " + (r.hasActual ? r.weekVariance > meta.budgetVarianceLimit ? "bad" : r.weekVariance > 0 ? "warn-t" : "good" : "dim")
-  }, r.hasActual ? fmtPct(r.weekVariance, 1) : "—"), /*#__PURE__*/React.createElement("td", {
-    className: "r num"
-  }, r.hasActual ? fmtMoney(r.cumActual) : "—"), /*#__PURE__*/React.createElement("td", {
-    className: "r num " + (r.hasActual ? r.cumBreach ? "bad bold" : r.cumVariance > 0 ? "warn-t" : "good" : "dim")
-  }, r.hasActual ? fmtPct(r.cumVariance) : "—"), /*#__PURE__*/React.createElement("td", {
-    className: "r"
-  }, /*#__PURE__*/React.createElement("input", {
-    type: "number",
-    className: "cell-in cell-sm",
-    value: r.daysLost || "",
-    placeholder: "0",
-    onChange: e => setWeek(r.n, {
-      daysLost: e.target.value
-    })
-  })), /*#__PURE__*/React.createElement("td", null, /*#__PURE__*/React.createElement("input", {
-    className: "cell-in cell-note",
-    value: r.note,
-    placeholder: "—",
-    onChange: e => setWeek(r.n, {
-      note: e.target.value
-    })
-  }))))), /*#__PURE__*/React.createElement("tfoot", null, /*#__PURE__*/React.createElement("tr", null, /*#__PURE__*/React.createElement("td", {
-    colSpan: "3",
-    className: "tf-label"
-  }, "Totals"), /*#__PURE__*/React.createElement("td", {
-    className: "r num dim"
-  }, fmtMoney(meta.totalBudget)), /*#__PURE__*/React.createElement("td", {
-    className: "r num bold"
-  }, fmtMoney(current.cumActual)), /*#__PURE__*/React.createElement("td", null), /*#__PURE__*/React.createElement("td", {
-    className: "r num bold"
-  }, fmtMoney(current.cumActual)), /*#__PURE__*/React.createElement("td", {
-    className: "r num bold " + (current.budgetBreach ? "bad" : "good")
-  }, fmtPct(current.cumVariance)), /*#__PURE__*/React.createElement("td", {
-    className: "r num bold"
-  }, current.cumDaysLost), /*#__PURE__*/React.createElement("td", null)))))), /*#__PURE__*/React.createElement("div", {
-    className: "tip"
-  }, /*#__PURE__*/React.createElement("b", null, "Validation:"), " entering 180,000 for week 5 will engage the hard-stop control; removing the entry clears it."));
 }
 
 /* ================= Pay Applications ================= */
@@ -3156,7 +3062,7 @@ function BoardMemo({
     className: "memo-metric"
   }, "Construction budget"), /*#__PURE__*/React.createElement("td", null, fmtMoney2(meta.totalBudget))), /*#__PURE__*/React.createElement("tr", null, /*#__PURE__*/React.createElement("td", {
     className: "memo-metric"
-  }, "Expenditure to date (", current.weeksComplete, " of ", cal.nWeeks, " weeks)"), /*#__PURE__*/React.createElement("td", null, fmtMoney2(current.cumActual))), /*#__PURE__*/React.createElement("tr", null, /*#__PURE__*/React.createElement("td", {
+  }, "Expenditure to date (", current.loggedCount, " of ", current.periodCount, current.frequency==="monthly" ? " months)" : " weeks)"), /*#__PURE__*/React.createElement("td", null, fmtMoney2(current.cumActual))), /*#__PURE__*/React.createElement("tr", null, /*#__PURE__*/React.createElement("td", {
     className: "memo-metric"
   }, "Variance against projection"), /*#__PURE__*/React.createElement("td", {
     className: current.budgetBreach ? "bad" : ""
@@ -3172,15 +3078,15 @@ function BoardMemo({
     className: "memo-metric"
   }, "Baseline completion"), /*#__PURE__*/React.createElement("td", null, fmtDate(cal.end))), /*#__PURE__*/React.createElement("tr", null, /*#__PURE__*/React.createElement("td", {
     className: "memo-metric"
-  }, "Calendar days lost to date"), /*#__PURE__*/React.createElement("td", null, current.cumDaysLost)), /*#__PURE__*/React.createElement("tr", null, /*#__PURE__*/React.createElement("td", {
+  }, "Calendar days lost to date"), /*#__PURE__*/React.createElement("td", null, current.daysLostIncomplete ? "Incomplete — delay entries needed" : current.cumDaysLost)), /*#__PURE__*/React.createElement("tr", null, /*#__PURE__*/React.createElement("td", {
     className: "memo-metric"
   }, "Slippage rate"), /*#__PURE__*/React.createElement("td", {
     className: current.scheduleBreach ? "bad" : ""
-  }, current.daysPerWeek.toFixed(1), " days per week (limit ", Number(meta.timeVarianceLimitPerWeek).toFixed(1), ")")), /*#__PURE__*/React.createElement("tr", null, /*#__PURE__*/React.createElement("td", {
+  }, current.daysLostIncomplete ? "Unverified (known delay subtotal " : "", current.daysPerWeek.toFixed(1), " days per week (limit ", Number(meta.timeVarianceLimitPerWeek).toFixed(1), ")", current.daysLostIncomplete ? ")" : "")), /*#__PURE__*/React.createElement("tr", null, /*#__PURE__*/React.createElement("td", {
     className: "memo-metric"
   }, "Projected completion"), /*#__PURE__*/React.createElement("td", {
     className: current.cumDaysLost > 0 ? "bad" : ""
-  }, fmtDate(current.projEnd), current.slipsIntoNewFy ? ` — ${current.projEndFyTag}` : "")))), /*#__PURE__*/React.createElement("h2", {
+  }, current.daysLostIncomplete ? "Unverified — complete delay entries first" : fmtDate(current.projEnd), !current.daysLostIncomplete && current.slipsIntoNewFy ? ` — ${current.projEndFyTag}` : "")))), /*#__PURE__*/React.createElement("h2", {
     className: "memo-h2"
   }, "4. Funding & Grant Administration"), /*#__PURE__*/React.createElement("table", {
     className: "memo-tbl"
@@ -3893,7 +3799,7 @@ const LEARN_STEPS = [{
   action: "next"
 }, {
   title: "The tabs run the whole tracker",
-  body: "Every part of a project lives behind one of these. Dashboard is status, Weekly Log is where data goes in, and the rest hold grants, payments, documents, and reporting.",
+  body: "Every part of a project lives behind one of these. Dashboard is status, Progress Log is where data goes in, and the rest hold grants, payments, documents, and reporting.",
   tab: "dashboard",
   target: ".tabs",
   action: "next"
@@ -5516,6 +5422,20 @@ if (CONFIGURED) {
 //  Everything is written back into the same shape the tracker already uses.
 // ---------------------------------------------------------------------------
 window.JMAA_CLOUD = {
+  _weeklyBaselines: new Map(),
+  _weeklyEntry(entry) {
+    if (entry == null) return null;
+    if (typeof entry !== "object" || Array.isArray(entry)) throw new Error("A weekly entry is invalid. Review the log before saving.");
+    const value = raw => raw == null || typeof raw === "string" && raw.trim() === "" ? null :
+      ["number", "string"].includes(typeof raw) && Number.isFinite(Number(raw)) ? Number(raw) : raw;
+    return {spend:value(entry.spend),daysLost:value(entry.daysLost),note:entry.note == null ? "" : entry.note};
+  },
+  acceptWeeklyEntry(projectId, key, entry) {
+    const baseline = this._weeklyBaselines.get(projectId);
+    if (!baseline) return;
+    const normalized = this._weeklyEntry(entry);
+    if (normalized === null) delete baseline[String(key)]; else baseline[String(key)] = normalized;
+  },
   async saveProject(projectId, {
     actuals,
     grant,
@@ -5524,34 +5444,72 @@ window.JMAA_CLOUD = {
     meta
   }) {
     try {
-      // 1. project row: meta, schedule, grant block
+      const baseline = this._weeklyBaselines.get(projectId);
+      if (!baseline) throw new Error("Reopen this project before saving so changes can be checked against its saved weekly log.");
+      const desired = Object.create(null);
+      for (const [key, entry] of Object.entries(actuals || {})) {
+        if (!Number.isSafeInteger(Number(key)) || Number(key) < 1 || String(Number(key)) !== key) throw new Error("A weekly entry has an invalid week number.");
+        const normalized = this._weeklyEntry(entry);
+        if (normalized !== null) desired[key] = normalized;
+      }
+      const same = (left, right) => JSON.stringify(left || null) === JSON.stringify(right || null);
+      const dirty = [...new Set([...Object.keys(baseline), ...Object.keys(desired)])].filter(key => !same(baseline[key], desired[key]));
+      for (const key of dirty) {
+        const row = desired[key];
+        if (row && (row.spend === null || row.daysLost === null)) throw new Error("Week " + key + " needs an explicit spending amount and days lost. Open Progress Log and enter 0 where appropriate before saving.");
+        if (row && ([row.spend, row.daysLost].some(value => value !== null && (typeof value !== "number" || !Number.isFinite(value) || value < 0)) || typeof row.note !== "string")) throw new Error("Weekly spending and days lost must be nonnegative numbers, and notes must be text.");
+      }
+      // Only compare locally changed weeks. An unrelated autosave must not
+      // rewrite or delete another editor's newer weekly entries.
+      const [projectResult, weeklyResult] = await Promise.all([
+        sb.from("projects").select("id,meta,updated_at").eq("id", projectId).single(),
+        dirty.length ? sb.from("weekly_actuals").select("id,project_id,week_no,spend,days_lost,note").eq("project_id", projectId) : Promise.resolve({data:[]})
+      ]);
+      if (projectResult.error) throw projectResult.error;
+      if (weeklyResult.error) throw weeklyResult.error;
+      const savedProject = projectResult.data;
+      if (!savedProject || typeof savedProject.updated_at !== "string" || !savedProject.updated_at) throw new Error("The saved project revision could not be verified. Reopen the project before saving.");
+      if (!Array.isArray(weeklyResult.data)) throw new Error("The saved weekly log could not be verified. No weekly records were changed.");
+      if (dirty.length && savedProject.meta?.reportingLog?.frequency === "monthly") throw new Error("This project now uses Monthly reporting. Reopen it and edit the Monthly log; weekly changes were not saved.");
+      const savedWeeks = new Map(weeklyResult.data.map(row => [String(row.week_no), row]));
+      const writes = [];
+      for (const key of dirty) {
+        const saved = savedWeeks.get(key);
+        const current = saved ? this._weeklyEntry({spend:saved.spend,daysLost:saved.days_lost,note:saved.note}) : null;
+        if (same(current, desired[key])) { this.acceptWeeklyEntry(projectId, key, desired[key]); continue; }
+        if (!same(current, baseline[key])) throw new Error("Week " + key + " changed in another session. Reopen the project before changing that entry.");
+        writes.push({key, expected:current, desired:desired[key] || null});
+      }
+      // Reporting Log owns this metadata. Preserve its current authoritative
+      // value and reject a concurrent change rather than replacing it from an
+      // old ordinary-project snapshot. JSON import uses the same rule.
+      const preservedMeta = {...meta};
+      if (Object.prototype.hasOwnProperty.call(savedProject.meta || {}, "reportingLog")) preservedMeta.reportingLog = savedProject.meta.reportingLog;
+      else delete preservedMeta.reportingLog;
       const {
-        error: pe
+        data: savedRevision, error: pe
       } = await sb.from("projects").update({
         title: meta.title,
-        meta,
+        meta: preservedMeta,
         sched,
         grant_info: grant
-      }).eq("id", projectId).select("id").single();
+      }).eq("id", projectId).eq("updated_at", savedProject.updated_at).select("id").single();
       if (pe) throw pe;
+      if (!savedRevision || savedRevision.id !== projectId) throw new Error("The project changed before this save completed. Retry to preserve its latest reporting log.");
 
-      // 2. weekly actuals — upsert every week present, delete any removed
-      const weeks = Object.keys(actuals).map(k => parseInt(k, 10)).filter(n => n >= 1);
-      if (weeks.length) {
-        const rows = weeks.map(w => ({
-          project_id: projectId,
-          week_no: w,
-          spend: Number(actuals[w].spend) || 0,
-          days_lost: Number(actuals[w].daysLost) || 0,
-          note: actuals[w].note || ""
-        }));
-        const {
-          error: we
-        } = await sb.from("weekly_actuals").upsert(rows, {
-          onConflict: "project_id,week_no"
+      async function writeWeek(change) {
+        const {key, expected, desired: entry} = change;
+        // The RPC locks the project and week together, so a simultaneous
+        // switch to Monthly cannot leave an invisible weekly edit behind.
+        const result = await sb.rpc("save_project_reporting_log", {
+          p_project_id:projectId,p_operation:entry ? "entry" : "remove",p_frequency:"weekly",p_period_key:key,
+          p_entry:entry,p_expected_log:savedProject.meta?.reportingLog ?? null,p_expected_entry:expected
         });
-        if (we) throw we;
+        if (result.error) throw new Error("Week " + key + " could not be saved: " + (result.error.message || "it changed in another session") + ". Reopen the project if another editor changed this entry.");
+        if (!result.data || !Object.prototype.hasOwnProperty.call(result.data, "entry") || !same(window.JMAA_CLOUD._weeklyEntry(result.data.entry), entry)) throw new Error("Week " + key + " changed before its save was confirmed. Reopen the project before retrying.");
+        window.JMAA_CLOUD.acceptWeeklyEntry(projectId, key, result.data.entry);
       }
+      for (const change of writes.filter(change => change.desired)) await writeWeek(change);
       // 3. pay applications — upsert present, delete removed
       const nums = payApps.map(p => Number(p.number)).filter(n => n);
       if (payApps.length) {
@@ -5576,8 +5534,7 @@ window.JMAA_CLOUD = {
         if (pae) throw pae;
       }
       // Apply removals only after every replacement/upsert has succeeded.
-      const { error: weekDeleteError } = await sb.from("weekly_actuals").delete().eq("project_id", projectId).not("week_no", "in", `(${weeks.length ? weeks.join(",") : "0"})`);
-      if (weekDeleteError) throw weekDeleteError;
+      for (const change of writes.filter(change => !change.desired)) await writeWeek(change);
       const { error: payDeleteError } = await sb.from("pay_apps").delete().eq("project_id", projectId).not("number", "in", `(${nums.length ? nums.join(",") : "0"})`);
       if (payDeleteError) throw payDeleteError;
       return {
@@ -5600,14 +5557,16 @@ async function loadProject(projectId) {
   for (const result of results) if (result.error) throw new Error(result.error.message || "Project data could not be loaded.");
   const [{data:p}, {data:wk}, {data:pa}] = results;
   if (!p) throw new Error("Project not found or access is unavailable.");
+  if (!Array.isArray(wk) || !Array.isArray(pa)) throw new Error("Project financial records could not be verified. Reopen the project before editing.");
   const actuals = {};
-  (wk || []).forEach(r => {
+  wk.forEach(r => {
     actuals[r.week_no] = {
-      spend: Number(r.spend),
-      daysLost: Number(r.days_lost),
+      spend: r.spend == null ? "" : Number(r.spend),
+      daysLost: r.days_lost == null ? "" : Number(r.days_lost),
       note: r.note || ""
     };
   });
+  window.JMAA_CLOUD._weeklyBaselines.set(projectId, Object.fromEntries(Object.entries(actuals).map(([key, entry]) => [key, window.JMAA_CLOUD._weeklyEntry(entry)])));
   const payApps = (pa || []).sort((a, b) => a.number - b.number).map(r => ({
     id: r.id,
     number: r.number,
@@ -5751,27 +5710,24 @@ function summarize(p) {
     return isNaN(x) ? 0 : x;
   };
   const total = n(meta.totalBudget) || n(meta.primeBudget);
-  // Fall back through the schedule before defaulting: assuming a one-week
-  // project makes every variance read as ~100% under budget.
-  const weeks = n(meta.lengthWeeks) || (n(meta.lengthDays) ? Math.ceil(n(meta.lengthDays) / 7) : 0) || (n((p.sched || {}).days) ? Math.ceil(n(p.sched.days) / 7) : 0) || 0;
+  const schedule={...(p.sched || {})};
+  if(!schedule.days)schedule.days=n(meta.lengthDays) || n(meta.lengthWeeks)*7;
+  const actuals=Object.fromEntries((p._wk || []).map(row=>[String(row.week_no),{spend:row.spend,daysLost:row.days_lost,note:row.note || ""}]));
   const blim = meta.budgetVarianceLimit != null ? n(meta.budgetVarianceLimit) : 0.02;
   const tlim = meta.timeVarianceLimitPerWeek != null ? n(meta.timeVarianceLimitPerWeek) : 2;
-  const wk = p._wk || [];
-  const elapsed = wk.length ? Math.max(...wk.map(r => r.week_no)) : 0;
-  const spend = wk.reduce((s, r) => s + n(r.spend), 0);
-  const daysLost = wk.reduce((s, r) => s + n(r.days_lost), 0);
-  // Compare spend against the weeks actually logged, not the highest week
-  // number — a gap in the log would otherwise read as a large underrun.
-  const logged = wk.length;
-  const projected = weeks > 0 ? total / weeks * logged : 0;
-  const cvar = projected > 0 ? (spend - projected) / projected : 0;
-  const gap = elapsed > logged;
+  const reporting=window.JANReportingLog.build({sched:schedule,meta:{...meta,totalBudget:total,budgetVarianceLimit:blim,timeVarianceLimitPerWeek:tlim},actuals});
+  const weeks=reporting.calendar.plannedWeeks,elapsed=reporting.calendar.currentWeek || 0;
+  const logged=reporting.current.loggedCount,spend=reporting.current.cumActual,daysLost=reporting.current.cumDaysLost;
+  const cvar=reporting.current.cumVariance;
+  const gap=reporting.rows.some((row,index)=>!row.hasActual && reporting.rows.slice(index+1).some(next=>next.hasActual));
   const pa = p._pa || [];
   const paid = pa.reduce((s, r) => s + (r.paid ? n(r.work_completed) * (1 - n(r.retainage_pct)) : 0), 0);
   const reimb = pa.reduce((s, r) => s + n(r.reimb_amount), 0);
-  const stop = cvar > blim || elapsed > 0 && daysLost > tlim * elapsed;
-  const watch = !stop && cvar > blim * 0.6;
+  const stop = reporting.current.budgetBreach || reporting.current.scheduleBreach;
+  const daysLostIncomplete=reporting.rows.some(row=>row.hasActual && !row.daysLostKnown);
+  const watch = !stop && (daysLostIncomplete || cvar > blim * 0.6);
   return {
+    frequency:reporting.frequency,periodCount:reporting.current.periodCount,calendar:reporting.calendar,scheduleBreach:reporting.current.scheduleBreach,daysLostIncomplete,
     total,
     weeks,
     elapsed,
@@ -6209,7 +6165,7 @@ function ProjectPicker({
     const meta = p.meta || {};
     const st = summarize(p);
     const budgetUsedPct = st.total > 0 ? Math.min(100, Math.max(0, st.spend / st.total * 100)) : 0;
-    const schedulePct = st.weeks > 0 ? Math.min(100, Math.max(0, st.elapsed / st.weeks * 100)) : 0;
+    const schedulePct = st.calendar.elapsedPct || 0;
     const {
       total,
       weeks,
@@ -6241,11 +6197,11 @@ function ProjectPicker({
     className: "cloud-type"
   }, projectCategory(p) === "internal" ? "Internal / Maintenance" : "Capital project"), /*#__PURE__*/React.createElement("div", {
       className: "cloud-card-stats"
-    }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("i", null, "Budget"), /*#__PURE__*/React.createElement("b", null, "$", Math.round(total).toLocaleString())), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("i", null, "Week"), /*#__PURE__*/React.createElement("b", null, elapsed, " / ", weeks)), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("i", null, "Cost variance"), /*#__PURE__*/React.createElement("b", {
+    }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("i", null, "Budget"), /*#__PURE__*/React.createElement("b", null, "$", Math.round(total).toLocaleString())), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("i", null, st.frequency==="monthly" ? "Months logged" : "Weeks logged"), /*#__PURE__*/React.createElement("b", null, st.logged, " / ", st.periodCount)), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("i", null, "Cost variance"), /*#__PURE__*/React.createElement("b", {
       className: cvar > blim ? "cloud-bad" : ""
-    }, (cvar * 100).toFixed(2), "%")), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("i", null, "Days lost"), /*#__PURE__*/React.createElement("b", {
-      className: elapsed > 0 && daysLost > tlim * elapsed ? "cloud-bad" : ""
-    }, daysLost))), display && /*#__PURE__*/React.createElement("div", {
+    }, cvar==null || !st.logged ? "Not reported" : (cvar * 100).toFixed(2)+"%")), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("i", null, "Days lost"), /*#__PURE__*/React.createElement("b", {
+      className: st.scheduleBreach ? "cloud-bad" : ""
+    }, st.daysLostIncomplete ? "Incomplete" : daysLost))), display && /*#__PURE__*/React.createElement("div", {
       className: "wall-card-progress"
     }, /*#__PURE__*/React.createElement("div", {
       className: "wall-card-meter"
@@ -8194,6 +8150,7 @@ function aiDate(value) {
 }
 function validateAIChanges(changes, snapshot) {
   if (!Array.isArray(changes) || !changes.length || changes.length > 30) throw new Error("Propose between 1 and 30 specific changes.");
+  if(snapshot.meta?.reportingLog?.frequency==="monthly" && changes.some(c=>c?.type==="week"))throw new Error("This project uses monthly reporting. Enter or edit the monthly amount in Progress Log.");
   if (changes.some(c => c?.type === "meta" && c.field === "totalBudget") && changes.some(c => c?.type === "meta" && ["primeBudget", "engineeringBudget"].includes(c.field))) throw new Error("Change either the total budget or its construction and engineering components in one proposal.");
   const seen = new Set();
   return changes.map(raw => {

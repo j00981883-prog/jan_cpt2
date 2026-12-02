@@ -94,7 +94,7 @@ test('viewers cannot change grant fields or checks while saved document links re
 test('no configured grants produces neutral compliance and a truthful ticker rather than a phantom milestone', () => {
   const env = setup({ sections: [] });
   const context = env.context;
-  Object.assign(context, { useMemo: fn => fn(), grant: { sections: [] }, current: { cumVariance: 0, cumDaysLost: 0, weeksComplete: 0 }, meta: { budgetVarianceLimit: 0.1 }, pay: { receivedCount: 0, submittedCount: 0 }, rows: [], cal: { nWeeks: 1 }, fmtPct: String });
+  Object.assign(context, { useMemo: fn => fn(), grant: { sections: [] }, current: { cumVariance: 0, cumDaysLost: 0, weeksComplete: 0, loggedCount: 0, periodCount: 1, frequency: 'weekly', calendar: { label: 'Week 1 of 1' } }, meta: { budgetVarianceLimit: 0.1 }, pay: { receivedCount: 0, submittedCount: 0 }, rows: [], cal: { nWeeks: 1 }, fmtPct: String });
   const summary = html.slice(html.indexOf('  const execSum = useMemo('), html.indexOf('  const hardStop ='));
   const ticker = html.slice(html.indexOf('  const tickerItems = useMemo('), html.indexOf('  return /*#__PURE__*/React.createElement("div", {', html.indexOf('  const tickerItems = useMemo(')));
   vm.runInContext(summary + '\n' + ticker + '\nglobalThis.result={execSum,tickerItems};', context);

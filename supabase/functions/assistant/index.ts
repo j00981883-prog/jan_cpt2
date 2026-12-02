@@ -111,7 +111,8 @@ Deno.serve(async (req) => {
       'SharePoint copies match the latest indexed source version, not a fresh read of the SharePoint server. Do not claim live or exhaustive SharePoint access. '+
       'When a file conflicts with dashboard records or another file, state the competing figures, source names and available dates; do not silently replace either. '+
       'File selections do not authorize project changes; any proposed edit still needs the existing review and Apply workflow. '+
-      'Zero weekly logs is missing progress evidence, not proof of zero actual spend, safety incidents, or an on-track schedule. '+
+      'Missing entries in the active weekly or monthly reporting log are missing progress evidence, not proof of zero actual spend, safety incidents, or an on-track schedule. '+
+      'Use only the selected reporting frequency for spending totals. Monthly amounts are entered directly for each month; never add retained weekly values to them. Calendar elapsed time and entries logged are separate measures. '+
       'For risk reviews prioritize missing evidence, baseline dates, funding gaps, unreimbursed amounts and incomplete grant milestones, with one specific next action for each material finding. '+
       'For meeting preparation give concise talking points and explicitly flag placeholder-looking data. '+
       'Use the current America/Chicago date in the briefing for relative dates. Ask one focused question only when necessary to proceed. '+
@@ -124,7 +125,7 @@ Deno.serve(async (req) => {
       mode:mode || 'ask',
       project:activeProject ? {id:activeProject.id,title:activeProject.title,projectNo:activeProject.meta?.projectNo || null,startDate:activeProject.sched?.startISO || null} : null,
     }) + '\nUse this authenticated project identity, not a similarly named portfolio project. In ask/risk/memo/grade mode answer without proposing edits. If asked to edit, explain the Update data workflow in one sentence.\n' +
-      'Dashboard workflow: All Projects opens the portfolio; a capital project has Dashboard, Weekly Log, Pay Applications, Grant & Compliance, Contracts & Funding, Documents and Board Memo tabs. Field view is for walkthroughs, checklists, reports and photos. '+
+      'Dashboard workflow: All Projects opens the portfolio; a capital project has Dashboard, Risk Register, Progress Log, Pay Applications, Grant & Compliance, Contracts & Funding, Documents and Board Memo tabs. Progress Log supports Weekly or Monthly reporting and explicit Save entry. For a monthly-reporting project, direct spending edits to Progress Log; the AI update schema supports weekly entries only and must not propose edits to inactive weekly data. Field view is for walkthroughs, checklists, reports and photos. '+
       'MUNIS reports currently supports previews, not automatic financial writes. Do not claim a report was received or applied without a supplied report record. '+
       'SharePoint file metadata and uploaded documents are different sources. Never claim a file is synced, approved or read based solely on its name.\n';
 

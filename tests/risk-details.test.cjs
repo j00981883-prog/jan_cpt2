@@ -82,23 +82,23 @@ test('an intentionally empty grant list remains neutral and does not raise the r
   assert.match(result.rule, /Gray indicators do not raise the rating/);
 });
 
-test('budget and delay details explain the actual logged-week thresholds', () => {
+test('budget and delay details explain the actual reporting-period thresholds', () => {
   const result = explanation({ current: { cumVariance: 0.04, scheduleBreach: true, daysPerWeek: 1.5, cumDaysLost: 3 } });
   const budget = item(result, 'Budget'), schedule = item(result, 'Schedule');
   assert.equal(budget.kind, 'amber');
-  assert.match(budget.reason, /plan for logged weeks/);
+  assert.match(budget.reason, /plan for logged reporting periods/);
   assert.match(budget.reason, /Variance is 4\.0%; amber starts above 3\.0% and the limit is 5\.0%/);
   assert.equal(schedule.kind, 'red');
   assert.match(schedule.reason, /average is 1\.5 days; the limit is 1 days/);
-  assert.match(schedule.reason, /uses weeks with recorded spending/);
+  assert.match(schedule.reason, /calendar days covered by reported spending periods/);
   assert.equal(budget.tab, 'log');
   assert.equal(schedule.tab, 'log');
 });
 
-test('green budget and schedule without weekly entries do not claim verified progress', () => {
+test('green budget and schedule without spending entries do not claim verified progress', () => {
   const result = explanation({ current: { weeksComplete: 0 } });
-  assert.match(item(result, 'Budget').reason, /No weekly spending entries.*does not verify actual costs/);
-  assert.match(item(result, 'Schedule').reason, /No weekly spending entries.*does not verify schedule progress/);
+  assert.match(item(result, 'Budget').reason, /No spending entries.*does not verify actual costs/);
+  assert.match(item(result, 'Schedule').reason, /No spending entries.*does not verify schedule progress/);
   assert.match(result.summary, /not proof that every project task is complete/);
 });
 

@@ -1,3 +1,5 @@
+import './reporting-core.js';
+
 const GRANT_MILESTONES = [
   "Pre-Application for Federal Assistance Submitted",
   "FAA Funding Consideration Letter Received (\u201cGo Letter\u201d)",
@@ -127,9 +129,9 @@ function compact(value) {
   const facts=bounded(value);
   const encode=()=>JSON.stringify({...facts,contextLimits:[...new Set(limits)]});
   if(encode().length>18000){
-    facts.weeklyActuals=facts.weeklyActuals.slice(-5);facts.payApplications=facts.payApplications.slice(-5);
+    facts.weeklyActuals=facts.weeklyActuals.slice(-5);facts.monthlyActuals=facts.monthlyActuals.slice(-5);facts.payApplications=facts.payApplications.slice(-5);
     facts.documentIndex=facts.documentIndex.slice(0,10);facts.legacyDocumentIndex=facts.legacyDocumentIndex.slice(0,10);facts.sharepoint.indexedFiles=facts.sharepoint.indexedFiles.slice(0,10);
-    limits.push('Detailed weekly, payment and document lists shortened; calculations still use all eligible saved records.');
+    limits.push('Detailed reporting-period, payment and document lists shortened; calculations still use all eligible saved records.');
   }
   if(encode().length>18000){
     facts.grantSections=facts.grantSections.map(s=>({...s,items:s.items.filter(i=>i.done||i.date).slice(0,5)}));
@@ -140,7 +142,7 @@ function compact(value) {
     facts.meta=Object.fromEntries(['projectNo','munisProjectNo','aipNo','projectCategory','totalBudget','primeBudget','engineeringBudget','fiscalYear','fy'].filter(key=>key in facts.meta).map(key=>[key,facts.meta[key]]));
     facts.schedule=Object.fromEntries(['startISO','days','fyStartMonth'].filter(key=>key in facts.schedule).map(key=>[key,facts.schedule[key]]));
     facts.grant={};facts.grantSections=facts.grantSections.slice(0,20).map(s=>({id:String(s.id||'').slice(0,100),name:String(s.name||'').slice(0,200),grantNo:String(s.grantNo||'').slice(0,100),completed:s.completed,total:s.total}));
-    facts.weeklyActuals=[];facts.payApplications=[];facts.documentIndex=[];facts.legacyDocumentIndex=[];facts.sharepoint.indexedFiles=[];
+    facts.weeklyActuals=[];facts.monthlyActuals=[];facts.payApplications=[];facts.documentIndex=[];facts.legacyDocumentIndex=[];facts.sharepoint.indexedFiles=[];
     limits.push('Only core identifiers, calculations and grant summaries fit for this project.');
   }
   if(encode().length>18000){
@@ -151,16 +153,31 @@ function compact(value) {
   return encode();
 }
 export function projectEvidence(p,weekly,payapps,documents,sharepoint,today) {
-  const meta=p.meta||{},sched=p.sched||{},grant=p.grant_info||{};
+  const savedMeta=p.meta||{},sched=p.sched||{},grant=p.grant_info||{};
   const rows=weekly.filter(w=>w.project_id===p.id);
-  const total=number(meta.totalBudget)??number(meta.primeBudget);
-  const days=number(sched.days)>0?Math.max(7,number(sched.days)):null;
+  const total=number(savedMeta.totalBudget)??number(savedMeta.primeBudget);
+  const actuals=Object.fromEntries(rows.filter(row=>Number.isInteger(number(row.week_no))&&number(row.week_no)>0)
+    .map(row=>[String(number(row.week_no)),{spend:row.spend,daysLost:row.days_lost,note:row.note}]));
+  const core=globalThis.JANReportingLog;
+  const normalized=core.normalize(savedMeta.reportingLog);
+  const log=core.build({sched,meta:{...savedMeta,totalBudget:total},actuals,today});
+  const frequency=log.frequency,monthly=frequency==='monthly';
+  // Do not supply two competing logs as current evidence. Both remain saved;
+  // only the selected frequency's period detail reaches the model.
+  const meta={...savedMeta,...(savedMeta.reportingLog?{reportingLog:{version:1,frequency}}:{})};
+  const records=monthly?normalized.months:actuals;
+  const days=log.periods.length?log.periods.reduce((sum,period)=>sum+period.days,0):null;
   const weeks=days===null?null:Math.ceil(days/7);
-  const logged=rows.filter(r=>number(r.spend)!==null&&number(r.week_no)>0&&(weeks===null||number(r.week_no)<=weeks));
-  const spend=sumKnown(logged.map(r=>number(r.spend)));
-  const daysLost=sumKnown(logged.map(r=>number(r.days_lost)));
-  const projected=days!==null&&total!==null&&logged.length?total/(days/7)*logged.length:null;
-  const variance=projected>0&&spend!==null?(spend-projected)/projected:null;
+  const logged=log.rows.filter(row=>row.hasActual);
+  const spend=logged.length?log.current.cumActual:null;
+  const daysLost=logged.length&&logged.every(row=>row.daysLostKnown)?log.current.cumDaysLost:null;
+  const projected=logged.length?log.current.cumPlan:null;
+  const variance=projected>0&&spend!==null?log.current.cumVariance:null;
+  const savedPeriods=log.rows.filter(row=>Object.prototype.hasOwnProperty.call(records,row.key));
+  const activeDetails=savedPeriods.map(row=>({...(monthly?{month:row.key}:{week_no:row.n}),
+    spend:row.spendKnown?row.spend:null,...(monthly?{daysLost:row.daysLostKnown?row.daysLost:null}:{days_lost:row.daysLostKnown?row.daysLost:null}),
+    note:row.note,startISO:row.startISO,endISO:row.endISO,periodDays:row.days}));
+  const periodKeys=new Set(log.periods.map(period=>period.key));
   const sections=grantSections(grant).map(s=>{
     const items=expandItems(s.items);
     return {id:s.id,name:s.name,grantNo:s.grantNo||'',periodEnds:s.popEnd||'',
@@ -187,33 +204,33 @@ export function projectEvidence(p,weekly,payapps,documents,sharepoint,today) {
   else if(!grant.sections?.length&&!Object.keys(grant.milestones||{}).length)warnings.push('No saved grant checklist entries. The default checklist is a template; grant applicability and status have not been verified.');
   if(total===null)warnings.push('No usable project budget recorded. The budget is unknown, not zero.');
   else if(number(meta.totalBudget)===null)warnings.push('Budget falls back to the recorded prime contract amount; a separate engineering budget may not be included.');
-  if(days===null)warnings.push('No usable schedule duration recorded. Cost variance cannot be verified from the calendar.');
-  if(!logged.length)warnings.push('No weekly actuals recorded with a spend value. Actual spend and progress are unknown, not confirmed zero.');
-  if(logged.length&&Math.max(...logged.map(r=>number(r.week_no)))>logged.length)warnings.push('Weekly logs contain gaps. Variance compares only logged rows; missing weeks are not verified.');
-  if(rows.some(r=>number(r.spend)===null))warnings.push('Weekly rows without spend values are excluded from reported spend and variance.');
-  if(weeks!==null&&rows.some(r=>number(r.week_no)>weeks))warnings.push('Weekly rows beyond the displayed schedule are excluded, matching the project dashboard.');
-  if(logged.length&&daysLost===null)warnings.push('Days lost are missing from one or more logged weeks; total schedule delay is unknown.');
+  if(days===null)warnings.push('No usable schedule for the selected reporting frequency. Its start date or duration is missing or invalid; reported spending and cost variance cannot be verified from scheduled periods.');
+  else if(log.calendar.status==='Unknown')warnings.push('Schedule dates are missing or invalid. Weekly period costs use the recorded duration, but calendar progress and completion dates are unknown.');
+  if(!logged.length)warnings.push('No '+frequency+' actuals recorded with a usable spend value. Actual spend and progress are unknown, not confirmed zero.');
+  if(logged.length&&Math.max(...logged.map(row=>row.n))>logged.length)warnings.push((monthly?'Monthly':'Weekly')+' logs contain gaps. Variance compares only logged periods; missing periods are not verified.');
+  if(savedPeriods.some(row=>!row.spendKnown))warnings.push((monthly?'Monthly':'Weekly')+' rows without usable spend values are excluded from reported spend and variance. Missing or invalid amounts are unknown, not zero.');
+  if(Object.keys(records).some(key=>!periodKeys.has(key)))warnings.push((monthly?'Monthly':'Weekly')+' rows beyond the displayed schedule or with invalid period keys are excluded, matching the project dashboard.');
+  if(logged.length&&daysLost===null)warnings.push('Days lost are missing or invalid in one or more logged '+(monthly?'months':'weeks')+'; total schedule delay is unknown.');
+  if(monthly){
+    warnings.push('Monthly spending is one amount for the entire month, counted once. It is not a per-week amount and is not prorated; only the planned budget is weighted by scheduled days in the month.');
+    if(rows.length)warnings.push('Saved weekly logs are inactive while Monthly is selected. Their amounts and notes are excluded from current financial evidence; do not add them to monthly spending.');
+  }else if(Object.keys(normalized.months).length)warnings.push('Saved monthly logs are inactive while Weekly is selected. Their amounts and notes are excluded from current financial evidence; do not add them to weekly spending.');
   if(funding===null)warnings.push('The funding list is missing or incomplete. A funding gap cannot be verified.');
   else if(total!==null&&total>funding)warnings.push('Recorded funding is below the budget by $'+(total-funding).toFixed(2)+'. Verify whether the funding list is complete.');
   if(!applications.length)warnings.push('No pay applications recorded. Actual payments and reimbursements are not established.');
   if(estimated.length)warnings.push(estimated.length+' received reimbursement record(s) have no explicit amount. The dashboard uses expected reimbursement where funding data allows; this is an estimate, not a recorded receipt amount.');
   if(sched.startISO&&meta.startDate)warnings.push('Use schedule.startISO for the displayed baseline; meta.startDate is a separate stored value and may be stale.');
-  if(sched.startISO&&number(sched.days)>0){
-    const end=new Date(sched.startISO+'T12:00:00Z');
-    if(Number.isFinite(end.getTime())){
-      end.setUTCDate(end.getUTCDate()+number(sched.days)-1);
-      if(end.toISOString().slice(0,10)<today)warnings.push('Displayed baseline completion date has passed. Actual completion has not been established by this calculation.');
-    }
-  }
+  if(log.calendar.status==='Past planned finish')warnings.push('Displayed baseline completion date has passed. Actual completion has not been established by this calculation.');
   const missing=docs.filter(d=>!d.storage_path&&!d.url).length;
   if(missing)warnings.push(missing+' document records have no file or URL attached.');
   const grantSummary=Object.fromEntries(Object.entries(grant).filter(([key])=>!['sections','milestones','milestoneDates','docs'].includes(key)));
   return {projectId:p.id,title:p.title,meta,schedule:sched,grant:grantSummary,
-    calculations:{budget:total,recordedFunding:funding,scheduleDays:days,scheduleWeeks:weeks,weeklyRows:rows.length,loggedSpendRows:logged.length,reportedSpend:spend,reportedDaysLost:daysLost,costVariance:variance,paidAfterRetainage:paid,recordedReimbursement:reimbursed,displayedReimbursement,reimbursementUsesEstimate:estimated.length>0,carrying:paid!==null&&displayedReimbursement!==null?paid-displayedReimbursement:null},
+    calculations:{budget:total,recordedFunding:funding,scheduleDays:days,scheduleWeeks:weeks,reportingFrequency:frequency,weeklyRows:rows.length,loggedSpendRows:logged.length,reportedSpend:spend,plannedSpend:projected,reportedDaysLost:daysLost,costVariance:variance,forecastAtCompletion:log.current.forecastAtCompletion,paidAfterRetainage:paid,recordedReimbursement:reimbursed,displayedReimbursement,reimbursementUsesEstimate:estimated.length>0,carrying:paid!==null&&displayedReimbursement!==null?paid-displayedReimbursement:null},
+    reporting:{frequency,scheduledPeriods:log.periods.length,loggedSpendPeriods:logged.length,loggedDays:log.current.loggedDays,calendar:log.calendar},
     grantSections:sections,warnings,
-    recordCounts:{weeklyActuals:rows.length,payApplications:applications.length,documents:docs.length,legacyDocuments:legacyDocs.length,sharepointIndexedFiles:sp.length},
-    contextLimits:[...(rows.length>30||applications.length>30?['Weekly and payment detail limited to the most recent 30 records; calculations use all eligible records.']:[]),...(docs.length>100||legacyDocs.length>100||sp.length>40?['Document indexes are excerpts, not a complete list.']:[])],
-    weeklyActuals:rows.slice(-30),payApplications:payapps.filter(a=>a.project_id===p.id).slice(-30),
+    recordCounts:{weeklyActuals:rows.length,monthlyActuals:Object.keys(normalized.months).length,payApplications:applications.length,documents:docs.length,legacyDocuments:legacyDocs.length,sharepointIndexedFiles:sp.length},
+    contextLimits:[...(activeDetails.length>30||applications.length>30?['Active reporting-period and payment detail limited to the most recent 30 records; calculations use all eligible records.']:[]),...(docs.length>100||legacyDocs.length>100||sp.length>40?['Document indexes are excerpts, not a complete list.']:[])],
+    weeklyActuals:monthly?[]:activeDetails.slice(-30),monthlyActuals:monthly?activeDetails.slice(-30):[],payApplications:applications.slice(-30),
     documentIndex:docs.slice(0,100).map(d=>({id:d.id,name:d.label||d.file_name,category:d.category,status:d.review_status,revision:d.revision_no,
       readableInApp:!!d.storage_path&&/\.(pdf|txt|md|csv|json)$/i.test(d.file_name||''),hasAttachment:!!(d.storage_path||d.url)})),
     legacyDocumentIndex:legacyDocs.slice(0,100),
@@ -227,7 +244,7 @@ export function evidenceBriefing(projects,weekly,payapps,documents,sharepoint,ta
   const sources=[];let text='Authoritative saved project records. Today (America/Chicago): '+today+'.\n';
   for(const p of sorted){
     const facts=projectEvidence(p,weekly,payapps,documents,sharepoint,today);
-    if(p.id!==targetId){facts.weeklyActuals=facts.weeklyActuals.slice(-5);facts.documentIndex=facts.documentIndex.slice(0,20);facts.legacyDocumentIndex=facts.legacyDocumentIndex.slice(0,20);facts.grantSections=facts.grantSections.map(s=>({...s,items:s.items.filter(i=>i.done||i.date).slice(0,10)}));facts.contextLimits.push('Other-project details are summarized: up to 5 weekly rows, 20 documents per index and 10 completed or dated milestones per grant.');}
+    if(p.id!==targetId){facts.weeklyActuals=facts.weeklyActuals.slice(-5);facts.monthlyActuals=facts.monthlyActuals.slice(-5);facts.documentIndex=facts.documentIndex.slice(0,20);facts.legacyDocumentIndex=facts.legacyDocumentIndex.slice(0,20);facts.grantSections=facts.grantSections.map(s=>({...s,items:s.items.filter(i=>i.done||i.date).slice(0,10)}));facts.contextLimits.push('Other-project details are summarized: up to 5 active reporting periods, 20 documents per index and 10 completed or dated milestones per grant.');}
     const block='\n[SOURCE project:'+p.id+']\n'+compact(facts)+'\n';
     if(text.length+block.length>95000){text+='Additional project details omitted to keep the request bounded.\n';break;}
     text+=block;sources.push({id:'project:'+p.id,name:p.title,kind:'project records'});

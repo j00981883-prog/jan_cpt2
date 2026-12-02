@@ -21,7 +21,7 @@ function records(csv){
 }
 function runExport(grant,extra={}){
  let saved;
- const context={grant,rows:[],pay:{list:[]},cal:{weeklyProjection:100},fmtDate:date=>date.toISOString().slice(0,10),
+ const context={grant,rows:[],current:{frequency:'weekly'},pay:{list:[]},cal:{weeklyProjection:100},fmtDate:date=>date.toISOString().slice(0,10),
   download:(content,name,mime)=>{saved={content,name,mime};},say:()=>{},...extra};
  vm.runInNewContext(helpers+exportSource+'exportCSV();',context);
  const data=records(saved.content),start=data.findIndex(row=>row[0]==='GRANT MILESTONES');
@@ -54,10 +54,10 @@ test('CSV retains legacy completion dates through shared migration helpers and r
 test('grant export changes preserve weekly log and pay application CSV values',()=>{
  const result=runExport({sections:[]},{
   cal:{weeklyProjection:4000},
-  rows:[{n:1,start:new Date('2026-10-01T12:00:00Z'),end:new Date('2026-10-07T12:00:00Z'),fyA:'FY27',fyB:'FY27',hasActual:true,spend:2800,weekVariance:-0.3,cumActual:2800,cumVariance:-0.3,daysLost:1,note:'Rain, then\nwind'}],
+  rows:[{n:1,label:'Week 1',startISO:'2026-10-01',endISO:'2026-10-07',plan:4000,fyA:'FY27',fyB:'FY27',hasActual:true,spend:2800,weekVariance:-0.3,cumActual:2800,cumVariance:-0.3,daysLost:1,daysLostKnown:true,note:'Rain, then\nwind'}],
   pay:{list:[{number:1,periodEnd:'2026-10-31',work:1200,retPct:0.05,retainage:60,netPayable:1140,submitted:'2026-11-01',certified:'',paid:'',reimbRequested:'',reimbReceived:'',lagDays:null}]}
  });
- assert.deepEqual(result.data[2],['1','2026-10-01','2026-10-07','FY27','4000.00','2800','-30.00%','2800.00','-30.00%','1','Rain, then\nwind']);
+ assert.deepEqual(result.data[2],['Week 1','2026-10-01','2026-10-07','FY27','4000.00','2800','-30.00%','2800','-30.00%','1','Rain, then\nwind']);
  const payStart=result.data.findIndex(row=>row[0]==='PAY APPLICATIONS');
  assert.deepEqual(result.data[payStart+2],['1','2026-10-31','1200.00','5.0%','60.00','1140.00','2026-11-01','','','','','','']);
 });
